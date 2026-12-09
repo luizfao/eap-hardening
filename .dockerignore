@@ -1,0 +1,15 @@
+**
+!Dockerfile
+!container/
+!container/**
+!deployments/
+!deployments/**
+deployments/.gitkeep
+# Exclui os marcadores de estado do scanner gerados por uma instância anterior do EAP.
+# Preserva os marcadores criados intencionalmente pelo usuário (.dodeploy e .skipdeploy).
+deployments/**/*.failed
+deployments/**/*.deployed
+deployments/**/*.undeployed
+deployments/**/*.isdeploying
+deployments/**/*.isundeploying
+deployments/**/*.pending

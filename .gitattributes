@@ -1,0 +1,9 @@
+* text=auto
+Dockerfile text eol=lf
+tests/Dockerfile.local text eol=lf
+*.sh text eol=lf
+*.cli text eol=lf
+*.yaml text eol=lf
+*.zip binary
+*.war binary
+*.ear binary

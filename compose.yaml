@@ -1,0 +1,26 @@
+services:
+  eap:
+    build:
+      context: .
+      args:
+        EAP_IMAGE: ${EAP_IMAGE:-registry.redhat.io/jboss-eap-7/eap74-els-openjdk8-openshift-rhel8:latest}
+        EAP_VERSION: ${EAP_VERSION:-7.4.26}
+    image: eaphard:${EAP_VERSION:-7.4.26}
+    environment:
+      EAP_SERVER_CONFIG: ${EAP_SERVER_CONFIG:-standalone-full.xml}
+      EAP_CONFIG_SOURCE: ${EAP_CONFIG_SOURCE:-}
+      EAP_HEALTHCHECK_PORT: ${EAP_HEALTHCHECK_PORT:-8080}
+      EAP_HEALTHCHECK_PATH: ${EAP_HEALTHCHECK_PATH:-/}
+    ports:
+      - "127.0.0.1:8080:8080"
+    init: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

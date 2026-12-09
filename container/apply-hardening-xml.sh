@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 0077
+
+# Alternativa offline ao hardening.cli. Exige JDK 8 completo, sem JBoss CLI.
+dry_run=false
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    echo "Uso: bash $0 [--dry-run] [caminho/standalone-full.xml]"
+    echo 'Execute com o EAP parado. O modo --dry-run não grava alterações.'
+    exit 0
+fi
+if [[ ${1:-} == --dry-run ]]; then dry_run=true; shift; fi
+if (( $# > 1 )); then echo 'Informe somente um arquivo XML.' >&2; exit 1; fi
+xml=${1:-${JBOSS_HOME:-/opt/eap}/standalone/configuration/standalone-full.xml}
+[[ -f "$xml" && ! -L "$xml" ]] || { echo 'Informe um arquivo XML regular, sem link simbólico.' >&2; exit 1; }
+
+# A detecção é limitada aos processos visíveis; o operador deve parar o servidor.
+if [[ $dry_run == false ]]; then
+    for process in /proc/[0-9]*/cmdline; do
+        [[ -r "$process" ]] || continue
+        command_line=$(tr '\000' ' ' < "$process" 2>/dev/null || true)
+        case "$command_line" in
+            *org.jboss.as.standalone*|*org.jboss.as.server*)
+                echo 'Há um processo EAP visível. Pare o servidor antes de alterar o XML.' >&2
+                exit 1 ;;
+        esac
+    done
+fi
+
+java_bin=java
+javac_bin=javac
+if [[ -n ${JAVA_HOME:-} ]]; then
+    java_bin="$JAVA_HOME/bin/java"
+    javac_bin="$JAVA_HOME/bin/javac"
+fi
+command -v "$java_bin" >/dev/null && command -v "$javac_bin" >/dev/null || {
+    echo 'É necessário um JDK 8 completo com java e javac disponíveis.' >&2; exit 1;
+}
+work=$(mktemp -d "${TMPDIR:-/tmp}/eap-hardening-xml.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+# O editor usa o parser XML do Java, respeitando namespaces e bloqueando entidades externas.
+cat > "$work/EapHardeningXml.java" <<'JAVA'
+import java.io.*;
+import java.nio.file.*;
+import java.nio.file.attribute.*;
+import java.util.*;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.*;
+import javax.xml.transform.*;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
+import javax.xml.xpath.*;
+import org.w3c.dom.*;
+
+public class EapHardeningXml {
+    private static boolean changed;
+    private static final XPath XPATH = XPathFactory.newInstance().newXPath();
+    private static final String SERVER = "/*[local-name()='server']";
+    private static final String PROFILE = SERVER + "/*[local-name()='profile']";
+
+    private static Document parse(byte[] bytes) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+        factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+        factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        factory.setXIncludeAware(false);
+        factory.setExpandEntityReferences(false);
+        return factory.newDocumentBuilder().parse(new ByteArrayInputStream(bytes));
+    }
+
+    private static NodeList nodes(Document doc, String path) throws Exception {
+        return (NodeList) XPATH.evaluate(path, doc, XPathConstants.NODESET);
+    }
+
+    private static Element one(Document doc, String path, String description) throws Exception {
+        NodeList found = nodes(doc, path);
+        if (found.getLength() != 1) {
+            throw new IOException("Esperado exatamente um recurso: " + description);
+        }
+        return (Element) found.item(0);
+    }
+
+    private static void attribute(Element element, String name, String value) {
+        if (!value.equals(element.getAttribute(name))) {
+            element.setAttribute(name, value);
+            changed = true;
+        }
+    }
+
+    private static void remove(Document doc, String path) throws Exception {
+        NodeList found = nodes(doc, path);
+        for (int index = found.getLength() - 1; index >= 0; index--) {
+            Node node = found.item(index);
+            node.getParentNode().removeChild(node);
+            changed = true;
+        }
+    }
+
+    // Mantém proprietário, grupo e permissões POSIX; falha antes da troca se não for possível.
+    private static void permissions(Path path, PosixFileAttributes original) throws IOException {
+        PosixFileAttributeView view = Files.getFileAttributeView(path, PosixFileAttributeView.class);
+        PosixFileAttributes current = view.readAttributes();
+        if (!current.owner().equals(original.owner())) view.setOwner(original.owner());
+        if (!current.group().equals(original.group())) view.setGroup(original.group());
+        view.setPermissions(original.permissions());
+    }
+
+    private static void run(String[] args) throws Exception {
+        Path source = Paths.get(args[0]).toAbsolutePath().normalize();
+        boolean dryRun = Boolean.parseBoolean(args[1]);
+        if (Files.isSymbolicLink(source) || !Files.isRegularFile(source)) {
+            throw new IOException("O XML deve ser um arquivo regular, sem link simbólico.");
+        }
+        byte[] original = Files.readAllBytes(source);
+        Document doc = parse(original);
+        Element root = doc.getDocumentElement();
+        if (!"server".equals(root.getLocalName()) || root.getNamespaceURI() == null
+                || !root.getNamespaceURI().startsWith("urn:jboss:domain:")) {
+            throw new IOException("Use um XML standalone do EAP; domain.xml e host.xml não são aceitos.");
+        }
+        one(doc, PROFILE, "profile standalone");
+        Element scanner = one(doc, PROFILE
+                + "/*[local-name()='subsystem' and starts-with(namespace-uri(), 'urn:jboss:domain:deployment-scanner:')]"
+                + "/*[local-name()='deployment-scanner' and (@name='default' or not(@name))]", "scanner default");
+        attribute(scanner, "auto-deploy-zipped", "false");
+        attribute(scanner, "auto-deploy-exploded", "false");
+        attribute(scanner, "auto-deploy-xml", "false");
+        attribute(scanner, "scan-enabled", "true");
+
+        remove(doc, PROFILE + "/*[local-name()='subsystem' and starts-with(namespace-uri(), 'urn:jboss:domain:jmx:')]"
+                + "/*[local-name()='remoting-connector' and (@name='jmx' or not(@name))]");
+        // Health e metrics dependem da interface HTTP administrativa, mesmo sem console HAL.
+        // Preserva as extensões e os demais subsistemas da aplicação.
+        remove(doc, PROFILE + "/*[local-name()='subsystem' and ("
+                + "starts-with(namespace-uri(), 'urn:wildfly:health:') or "
+                + "starts-with(namespace-uri(), 'urn:wildfly:metrics:'))]");
+        String management = SERVER + "/*[local-name()='management']/*[local-name()='management-interfaces']";
+        remove(doc, management + "/*[local-name()='http-interface' or local-name()='native-interface']");
+        remove(doc, SERVER + "/*[local-name()='socket-binding-group' and @name='standard-sockets']"
+                + "/*[local-name()='socket-binding' and (@name='management-http' or @name='management-https')]");
+
+        Element network = one(doc, SERVER + "/*[local-name()='interfaces']/*[local-name()='interface' and @name='management']",
+                "interface management");
+        NodeList criteria = (NodeList) XPATH.evaluate("*", network, XPathConstants.NODESET);
+        if (criteria.getLength() == 1 && "inet-address".equals(criteria.item(0).getLocalName())) {
+            attribute((Element) criteria.item(0), "value", "127.0.0.1");
+        } else {
+            for (int i = criteria.getLength() - 1; i >= 0; i--) network.removeChild(criteria.item(i));
+            String prefix = network.getPrefix();
+            Element address = doc.createElementNS(network.getNamespaceURI(),
+                    prefix == null ? "inet-address" : prefix + ":inet-address");
+            address.setAttribute("value", "127.0.0.1");
+            network.appendChild(address);
+            changed = true;
+        }
+
+        String host = PROFILE + "/*[local-name()='subsystem' and starts-with(namespace-uri(), 'urn:jboss:domain:undertow:')]"
+                + "/*[local-name()='server' and @name='default-server']/*[local-name()='host' and @name='default-host']";
+        remove(doc, host + "/*[local-name()='location' and @name='/']");
+        remove(doc, host + "/*[local-name()='filter-ref' and (@name='server-header' or @name='x-powered-by-header')]");
+        if (!changed) {
+            System.out.println("Nenhuma alteração necessária: o XML já contém estas regras.");
+            return;
+        }
+        if (dryRun) {
+            System.out.println("Há alterações a aplicar: scanner, administração, health/metrics, JMX, interface e/ou Undertow.");
+            System.out.println("Simulação concluída; o XML original e os backups não foram alterados.");
+            return;
+        }
+
+        TransformerFactory transformers = TransformerFactory.newInstance();
+        transformers.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+        transformers.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        transformers.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+        Transformer transformer = transformers.newTransformer();
+        transformer.setOutputProperty(OutputKeys.ENCODING, "UTF-8");
+        transformer.setOutputProperty(OutputKeys.INDENT, "no");
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        transformer.transform(new DOMSource(doc), new StreamResult(output));
+        byte[] updated = output.toByteArray();
+        parse(updated); // Confere a estrutura XML antes de tocar no arquivo original.
+
+        PosixFileAttributes attributes = Files.readAttributes(source, PosixFileAttributes.class);
+        Path temporary = Files.createTempFile(source.getParent(), ".eap-hardening-", ".xml");
+        Path backup = null;
+        try {
+            Files.write(temporary, updated);
+            permissions(temporary, attributes);
+            backup = Files.createTempFile(source.getParent(), source.getFileName() + ".bak.", ".xml");
+            Files.copy(source, backup, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            permissions(backup, attributes);
+            if (!Arrays.equals(original, Files.readAllBytes(source))) {
+                throw new IOException("O XML mudou durante a execução; nenhuma substituição foi feita.");
+            }
+            Files.move(temporary, source, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            System.out.println("Hardening aplicado: " + source);
+            System.out.println("Backup: " + backup);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    public static void main(String[] args) {
+        try { run(args); }
+        catch (Exception error) {
+            System.err.println("Falha ao aplicar hardening: " + error.getMessage());
+            System.exit(1);
+        }
+    }
+}
+JAVA
+
+"$javac_bin" -encoding UTF-8 -d "$work" "$work/EapHardeningXml.java"
+"$java_bin" -cp "$work" EapHardeningXml "$xml" "$dry_run"

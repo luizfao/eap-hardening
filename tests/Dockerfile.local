@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+# Base de teste obtida do ZIP local. Não substitui o FROM de produção.
+ARG JAVA_IMAGE=registry.access.redhat.com/ubi8/openjdk-8:latest
+FROM ${JAVA_IMAGE} AS unpack
+USER 0
+COPY source/jboss-eap-7.4.0.zip /tmp/eap.zip
+RUN mkdir -p /opt/unpacked \
+    && cd /opt/unpacked \
+    && jar -xf /tmp/eap.zip \
+    && test -f /opt/unpacked/jboss-eap-7.4/jboss-modules.jar \
+    && chmod 0755 /opt/unpacked/jboss-eap-7.4/bin/*.sh
+
+FROM ${JAVA_IMAGE}
+USER 0
+ENV JBOSS_HOME=/opt/eap
+COPY --from=unpack --chown=0:0 /opt/unpacked/jboss-eap-7.4/ /opt/eap/
+LABEL org.opencontainers.image.title="Base EAP local para testes com ZIP" \
+      org.opencontainers.image.version="7.4.0"
+USER 185

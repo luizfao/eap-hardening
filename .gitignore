@@ -1,0 +1,7 @@
+.env
+source/*.zip
+test-results/
+artifacts/*
+!artifacts/.gitkeep
+deployments/*
+!deployments/.gitkeep

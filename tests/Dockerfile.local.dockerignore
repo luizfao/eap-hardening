@@ -1,0 +1,5 @@
+**
+!tests/
+!tests/Dockerfile.local
+!source/
+!source/jboss-eap-7.4.0.zip

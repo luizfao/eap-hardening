@@ -1,0 +1,61 @@
+embed-server --server-config=standalone-full.xml --std-out=echo
+
+# Implanta os pacotes compactados presentes na inicialização, sem varreduras periódicas.
+# scan-interval=0 faz o scanner atuar somente no início; não é um bloqueio da API de deploy.
+# Pacotes e marcadores adicionados depois serão processados apenas na próxima inicialização.
+# Diretórios descompactados e descritores XML continuam sem deploy automático.
+/subsystem=deployment-scanner/scanner=default:write-attribute(name=auto-deploy-zipped,value=true)
+/subsystem=deployment-scanner/scanner=default:write-attribute(name=auto-deploy-exploded,value=false)
+/subsystem=deployment-scanner/scanner=default:write-attribute(name=auto-deploy-xml,value=false)
+/subsystem=deployment-scanner/scanner=default:write-attribute(name=scan-enabled,value=true)
+/subsystem=deployment-scanner/scanner=default:write-attribute(name=scan-interval,value=0)
+
+# Desabilita o JMX remoto e preserva os MBeans locais utilizados pelas aplicações.
+if (outcome == success) of /subsystem=jmx/remoting-connector=jmx:read-resource
+    /subsystem=jmx/remoting-connector=jmx:remove
+end-if
+
+# Health e metrics do servidor exigem a capability da interface administrativa HTTP.
+# Remove os dependentes antes da interface para evitar WFLYCTL0362 no boot.
+# Os endpoints administrativos /health e /metrics deixam de existir neste perfil.
+if (outcome == success) of /subsystem=health:read-resource
+    /subsystem=health:remove
+end-if
+if (outcome == success) of /subsystem=metrics:read-resource
+    /subsystem=metrics:remove
+end-if
+
+# Remove os acessos administrativos de rede: console HAL, API HTTP e upgrade para CLI.
+# Preserva o remoting das aplicações, EJB/JMS e os recursos de autenticação.
+if (outcome == success) of /core-service=management/management-interface=http-interface:read-resource
+    /core-service=management/management-interface=http-interface:remove
+end-if
+if (outcome == success) of /core-service=management/management-interface=native-interface:read-resource
+    /core-service=management/management-interface=native-interface:remove
+end-if
+
+# Remove também as definições padrão das portas administrativas sem uso.
+if (outcome == success) of /socket-binding-group=standard-sockets/socket-binding=management-http:read-resource
+    /socket-binding-group=standard-sockets/socket-binding=management-http:remove
+end-if
+if (outcome == success) of /socket-binding-group=standard-sockets/socket-binding=management-https:read-resource
+    /socket-binding-group=standard-sockets/socket-binding=management-https:remove
+end-if
+
+# Restringe o endereço caso um operador adicione outra vinculação administrativa no futuro.
+/interface=management:write-attribute(name=inet-address,value="127.0.0.1")
+
+# Remove a página de boas-vindas do EAP e preserva os subsistemas das aplicações.
+if (outcome == success) of /subsystem=undertow/server=default-server/host=default-host/location=\/:read-resource
+    /subsystem=undertow/server=default-server/host=default-host/location=\/:remove
+end-if
+
+# Estes filtros não existem na instalação padrão do EAP 7.4; trata os dois cenários.
+if (outcome == success) of /subsystem=undertow/server=default-server/host=default-host/filter-ref=server-header:read-resource
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=server-header:remove
+end-if
+if (outcome == success) of /subsystem=undertow/server=default-server/host=default-host/filter-ref=x-powered-by-header:read-resource
+    /subsystem=undertow/server=default-server/host=default-host/filter-ref=x-powered-by-header:remove
+end-if
+
+stop-embedded-server
