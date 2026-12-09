@@ -1,5 +1,5 @@
 .env
-source/*.zip
+/source/
 test-results/
 artifacts/*
 !artifacts/.gitkeep
