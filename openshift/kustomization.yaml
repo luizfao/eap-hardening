@@ -8,6 +8,7 @@ resources:
   - build.yaml
   - application.yaml
   - network-policy.yaml
+  - network-policy-build.yaml
 
 labels:
   - pairs:

@@ -1,0 +1,18 @@
+# Complementa a eaphard-ingress-egress, que também seleciona os pods de build.
+# O build envia a imagem ao registry interno (5000) e atualiza o status pela API,
+# destinos bloqueados pela policy principal. As NetworkPolicies são aditivas: esta
+# libera a saída somente dos pods de build, e não altera a entrada.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eaphard-build-egress
+spec:
+  podSelector:
+    matchExpressions:
+      # Label adicionada pelo OpenShift aos pods criados por um BuildConfig.
+      - key: openshift.io/build.name
+        operator: Exists
+  policyTypes:
+    - Egress
+  egress:
+    - {}

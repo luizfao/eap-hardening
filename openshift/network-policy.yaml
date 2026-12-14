@@ -12,29 +12,35 @@ spec:
   # REGRAS DE ENTRADA (INGRESS) - Iguais para SNO e Produção (Multi-Node)
   # =========================================================================
   ingress:
-    # 1. Pods do próprio namespace
+    # 1. Pods do próprio namespace (todas as portas)
     - from:
         - podSelector: {}
 
-    # 2. Router do OpenShift (Rotas externas *.apps)
+    # 2. Router do OpenShift (Rotas externas *.apps; somente porta da app)
     - from:
         - namespaceSelector:
             matchLabels:
               policy-group.network.openshift.io/ingress: ""
+      ports:
+        - protocol: TCP
+          port: 8080
 
-    # 3. Componentes utilizando HostNetwork (Probes do Kubelet, etc.)
+    # 3. Componentes utilizando HostNetwork (inclui o Router publicado como HostNetwork; somente porta da app)
     - from:
         - namespaceSelector:
             matchLabels:
               policy-group.network.openshift.io/host-network: ""
+      ports:
+        - protocol: TCP
+          port: 8080
 
-    # 4. Monitoramento da plataforma
+    # 4. Monitoramento da plataforma (todas as portas)
     - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: openshift-monitoring
 
-    # 5. Monitoramento de aplicações do usuário
+    # 5. Monitoramento de aplicações do usuário (todas as portas)
     - from:
         - namespaceSelector:
             matchLabels:
@@ -84,7 +90,10 @@ spec:
             except:
               # --- Redes internas do OpenShift (confirme no prod com oc get network.config/cluster) ---
               - 10.128.0.0/14        # clusterNetwork (Rede de Pods)
-              - 172.30.0.0/16        # serviceNetwork (Bloqueia kubernetes.default.svc 172.30.0.1)
+              - 172.30.0.0/16        # serviceNetwork (não basta para bloquear a API: ver IPs dos masters abaixo)
+
+              # O OVN-Kubernetes avalia o egress depois do DNAT: 172.30.0.1:443 é avaliado como
+              # <IP-do-master>:6443. Quem bloqueia a API são os IPs dos masters e o VIP da API.
 
               # --- [CENÁRIO ATUAL: SNO] ---
               - 192.168.122.251/32   # IP único do SNO (Bloqueia API 6443, SSH 22, Kubelet 10250, etc.)

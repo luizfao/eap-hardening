@@ -8,10 +8,8 @@ O pod usa UID arbitrário definido pela SCC do OpenShift, remove todas as capabi
 desabilita privilege escalation e usa `RuntimeDefault` como perfil seccomp. Não fixe
 `runAsUser: 185`: a imagem foi preparada para o UID atribuído ao projeto.
 
-A `NetworkPolicy` aceita somente a porta 8080 a partir do router do OpenShift ou de
-pods do mesmo namespace. Isso impede acesso direto às portas administrativas do EAP
-pelo IP do pod. Se consumidores de outros namespaces precisarem acessar o `Service`,
-adicione explicitamente os respectivos `namespaceSelector` e `podSelector`.
+As `NetworkPolicy` restringem a entrada e a saída de todos os pods do projeto. Antes de
+aplicar, leia [Impactos da NetworkPolicy](#impactos-da-networkpolicy).
 
 ## 1. Login e conferência do contexto
 
@@ -118,6 +116,200 @@ O `Dockerfile` usa `CMD ["--"]`, consumido pelo entrypoint. Não troque por `CMD
 o builder Docker do OpenShift 4.20 serializa a lista vazia como `/bin/sh -c null`.
 Como `-c` também seleciona o XML do EAP, isso faria o processo procurar
 `configuration/null`, mesmo com `EAP_SERVER_CONFIG=standalone-full.xml` no pod.
+
+## Impactos da NetworkPolicy
+
+| Policy | Arquivo | Pods afetados | Efeito |
+|---|---|---|---|
+| `eaphard-ingress-egress` | `network-policy.yaml` | Todos do namespace | Bloqueia entrada e saída, exceto o que está listado abaixo |
+| `eaphard-build-egress` | `network-policy-build.yaml` | Somente pods de build | Libera toda a saída, para o build acessar o registry interno e a API |
+
+As policies são aditivas: se outra `NetworkPolicy` do namespace liberar um tráfego, ele
+fica liberado, mesmo que estas não o permitam.
+
+### Entrada
+
+| Origem | Acesso aos pods |
+|---|---|
+| Pods do mesmo namespace | Todas as portas |
+| Router do OpenShift e host network | Somente 8080 |
+| `openshift-monitoring` e `openshift-user-workload-monitoring` | Todas as portas |
+| Qualquer outro namespace | Bloqueado, inclusive pelo `Service` |
+
+### Saída
+
+| Destino | Situação |
+|---|---|
+| DNS do cluster e pods do mesmo namespace | Liberado |
+| Redes externas (bancos, APIs, internet) | Liberado em todas as portas |
+| Rotas `*.apps` (80/443) | Liberado |
+| API do OpenShift, inclusive por `kubernetes.default.svc` | Bloqueado |
+| Portas do nó, como SSH (22) e kubelet (10250) | Bloqueado |
+| `openshift-gitops` e `openshift-console` (pods nas portas 8080 e 8443) | Liberado, somente para testes |
+| Pods e Services dos demais namespaces, inclusive o registry interno | Bloqueado |
+
+### O que muda para as aplicações
+
+- **Chamadas entre namespaces:** o acesso por `Service` deixa de funcionar nos dois
+  sentidos, exceto para os namespaces liberados. Use a Route ou libere o outro namespace
+  explicitamente na policy.
+- **Redis, Data Grid, banco ou fila dentro do cluster, em outro namespace:** ficam
+  inacessíveis até serem liberados. Veja [Redis e Data Grid em outro
+  namespace](#redis-e-data-grid-em-outro-namespace).
+- **Aplicações que consultam a API do OpenShift:** falham. Isso inclui a descoberta
+  JGroups por `KUBE_PING`; este projeto usa `DNS_PING`, que não depende da API.
+- **Métricas:** continuam acessíveis ao monitoramento do OpenShift em qualquer porta.
+- **Jolokia (8778) e recuperação de transações (4712):** deixam de ser acessíveis a partir
+  de outros namespaces, exceto os de monitoramento.
+- **Novos pods no namespace:** já nascem com as mesmas restrições, inclusive `Jobs` e pods
+  de diagnóstico.
+
+A imagem da aplicação é baixada pelo nó, não pelo pod; por isso o rollout funciona mesmo
+com o registry interno bloqueado.
+
+### Redis e Data Grid em outro namespace
+
+A regra de saída 3 de `network-policy.yaml` é o modelo para esse cenário, mas, **como está,
+não libera Redis nem Data Grid**: ela só inclui os namespaces `openshift-gitops` e
+`openshift-console`, nas portas 8080 e 8443. Nos clusters das aplicações, substitua-a por
+uma regra para cada serviço:
+
+```yaml
+    # Redis
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: <namespace-redis>
+          podSelector:
+            matchLabels:
+              <label-dos-pods-redis>: <valor>
+      ports:
+        - protocol: TCP
+          port: 6379
+
+    # Data Grid (Hot Rod e REST)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: <namespace-datagrid>
+          podSelector:
+            matchLabels:
+              <label-dos-pods-datagrid>: <valor>
+      ports:
+        - protocol: TCP
+          port: 11222
+```
+
+- **Regras separadas:** em uma única regra com os dois namespaces e as duas portas, cada
+  porta ficaria liberada nos dois namespaces.
+- **`podSelector`:** mantenha-o no mesmo item do `namespaceSelector`, sem outro `-`. Com
+  outro `-`, a regra liberaria o namespace inteiro e também os pods do próprio projeto que
+  tivessem a label. O `podSelector` é opcional; sem ele, todos os pods do namespace ficam
+  acessíveis na porta indicada.
+- **Porta do pod:** use a porta em que o pod escuta, não a do `Service`, pois a policy é
+  avaliada depois da tradução. 6379 e 11222 são os valores padrão; com Redis Sentinel,
+  inclua também a 26379.
+
+Para obter labels, portas e policies do destino:
+
+```bash
+oc -n <namespace> get pods --show-labels
+oc -n <namespace> get endpointslices
+oc -n <namespace> get networkpolicy
+```
+
+**O namespace de destino também precisa aceitar a entrada.** Se os pods do Redis ou do Data
+Grid forem selecionados por uma policy de `Ingress`, a regra de saída acima não basta. Crie
+a liberação no namespace de destino, uma para cada serviço:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-eap
+  namespace: <namespace-redis-ou-datagrid>
+spec:
+  podSelector:
+    matchLabels:
+      <label-dos-pods>: <valor>
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: <namespace-da-aplicacao>
+      ports:
+        - protocol: TCP
+          port: <6379-ou-11222>
+```
+
+As respostas não precisam de regra própria, porque pertencem à conexão já autorizada. O
+namespace da aplicação não precisa liberar a entrada vinda do Redis ou do Data Grid.
+
+### Limitações
+
+- A saída para redes externas não é filtrada por destino nem por porta. A policy não
+  impede o envio de dados para a internet.
+- Quem puder criar pods neste namespace pode usar a label `openshift.io/build.name` e obter
+  saída irrestrita. Restrinja essa permissão ou remova a policy de build se a imagem for
+  construída fora do projeto.
+- O monitoramento alcança todas as portas dos pods, inclusive Jolokia (8778) e recuperação
+  de transações (4712).
+- A saída para `openshift-gitops` e `openshift-console` existe somente para testes. Não a
+  leve para os clusters das aplicações.
+- O tráfego vindo do próprio nó do pod não é filtrado. No SNO, onde o router está sempre no
+  mesmo nó, ele ainda alcança a 8778. A restrição do router à 8080 só pode ser comprovada
+  em um cluster com mais de um nó.
+
+### Antes de aplicar em outro cluster
+
+Os IPs de `network-policy.yaml` são do SNO (`192.168.122.251`). **Sem ajustá-los, a
+aplicação pode funcionar normalmente, mas a API e os nós ficam acessíveis aos pods.**
+
+Bloquear a rede de Services (`172.30.0.0/16`) não protege a API: o OVN-Kubernetes avalia
+a saída depois de traduzir o `Service` para o IP do master. Inclua no `except` o VIP da
+API e o IP de cada master; inclua também os workers para bloquear SSH e kubelet. Depois
+revise a regra de saída 5 conforme os IPs das rotas `*.apps`.
+
+```bash
+oc get network.config/cluster -o jsonpath='{.spec}{"\n"}'
+oc get nodes -o wide
+oc get infrastructure cluster -o jsonpath='{.status.platformStatus}{"\n"}'
+oc -n openshift-ingress-operator get ingresscontroller default \
+  -o jsonpath='{.status.endpointPublishingStrategy}{"\n"}'
+```
+
+### Testar
+
+Com a aplicação em execução e um usuário `cluster-admin`:
+
+```bash
+./openshift/tests/test-network-policy.sh
+```
+
+O script descobre os IPs no cluster atual e cria pods temporários, definidos em
+`tests/network-policy-test.yaml`: um neste projeto e outro no namespace
+`eap-hardening-np-test`, sem policy. O segundo comprova que os bloqueios vêm da policy. Os
+recursos são removidos ao final, e o script retorna erro se houver divergência.
+
+O script confere as regras atuais, inclusive a saída para o console. Ele não testa Redis nem
+Data Grid. Ao alterar a policy, atualize também os resultados esperados no script.
+
+Em 14/12/2026, no SNO (OpenShift 4.20.32), a versão anterior da policy passou sem
+divergências e permitiu um build completo. Ela limitava o monitoramento à 8080 e não
+liberava `openshift-gitops` nem `openshift-console`. A versão atual ainda não foi testada.
+
+### Reverter
+
+Para remover as restrições sem afetar a aplicação:
+
+```bash
+oc -n eap-hardening delete -f openshift/network-policy.yaml \
+  -f openshift/network-policy-build.yaml
+```
+
+Um novo `oc apply -k openshift/` recria as policies.
 
 ## Configuração e persistência
 
