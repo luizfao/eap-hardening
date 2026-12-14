@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: eap-hardening
+
+resources:
+  - namespace.yaml
+  - build.yaml
+  - application.yaml
+  - network-policy.yaml
+
+labels:
+  - pairs:
+      app.kubernetes.io/name: eap-hardening
+      app.kubernetes.io/part-of: eap-hardening
+    includeSelectors: false
+    includeTemplates: true
+

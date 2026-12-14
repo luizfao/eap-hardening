@@ -4,6 +4,10 @@
 !container/**
 !deployments/
 !deployments/**
+!applications/
+!applications/eap7-getting-started/
+!applications/eap7-getting-started/**
+applications/eap7-getting-started/target/
 deployments/.gitkeep
 # Exclui os marcadores de estado do scanner gerados por uma instância anterior do EAP.
 # Preserva os marcadores criados intencionalmente pelo usuário (.dodeploy e .skipdeploy).

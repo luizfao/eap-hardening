@@ -1,0 +1,119 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eaphard-ingress-egress
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+  # =========================================================================
+  # REGRAS DE ENTRADA (INGRESS) - Iguais para SNO e Produção (Multi-Node)
+  # =========================================================================
+  ingress:
+    # 1. Pods do próprio namespace
+    - from:
+        - podSelector: {}
+
+    # 2. Router do OpenShift (Rotas externas *.apps)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+
+    # 3. Componentes utilizando HostNetwork (Probes do Kubelet, etc.)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
+
+    # 4. Monitoramento da plataforma
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-monitoring
+
+    # 5. Monitoramento de aplicações do usuário
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-user-workload-monitoring
+
+  # =========================================================================
+  # REGRAS DE SAÍDA (EGRESS)
+  # =========================================================================
+  egress:
+    # 1. Consulta DNS interna para o CoreDNS do OpenShift/OKD (porta 5353 pós-DNAT)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+          podSelector:
+            matchLabels:
+              dns.operator.openshift.io/daemonset-dns: default
+      ports:
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+
+    # 2. Comunicação livre entre pods do próprio namespace
+    - to:
+        - podSelector: {}
+
+    # 3. Saída para namespaces específicos permitidos dentro do cluster
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - openshift-gitops
+                  - openshift-console
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8443
+
+    # 4. Saída para redes externas (Bancos, APIs, Internet), BLOQUEANDO SDN e Control Plane
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              # --- Redes internas do OpenShift (confirme no prod com oc get network.config/cluster) ---
+              - 10.128.0.0/14        # clusterNetwork (Rede de Pods)
+              - 172.30.0.0/16        # serviceNetwork (Bloqueia kubernetes.default.svc 172.30.0.1)
+
+              # --- [CENÁRIO ATUAL: SNO] ---
+              - 192.168.122.251/32   # IP único do SNO (Bloqueia API 6443, SSH 22, Kubelet 10250, etc.)
+
+              # --- [CENÁRIO PRODUÇÃO: 3 Masters, 3 Infras, N Workers] ---
+              # Em produção, remova o IP do SNO acima e descomente/preencha abaixo:
+              # - <IP-VIP-API>/32      # VIP da API (api.<cluster>.<dominio> e api-int)
+              # - <IP-MASTER-0>/32     # Control Plane 0
+              # - <IP-MASTER-1>/32     # Control Plane 1
+              # - <IP-MASTER-2>/32     # Control Plane 2
+              #
+              # (Opcional - Hardening extra em Produção): Se quiser impedir que pods acessem portas de
+              # sistema (SSH/Kubelet/NodePort) dos Infras e Workers, adicione também os IPs/sub-rede
+              # dos Infras e Workers aqui no 'except' e libere apenas 80/443 para os Infras na Regra #5.
+
+    # 5. Libera APENAS HTTP/HTTPS (80/443) para o Router (Rotas *.apps)
+    # -------------------------------------------------------------------------
+    # [NO SNO]: OBRIGATÓRIO, pois o Router divide o IP 192.168.122.251 com a API.
+    # [EM PRODUÇÃO]:
+    #   - Se o VIP das Rotas (*.apps) e os 3 nós Infra NÃO estiverem listados no 'except' da Regra #4,
+    #     eles já estão liberados por lá e você PODE REMOVER esta Regra #5 inteira.
+    #   - Se o VIP da API e o VIP das Rotas forem o MESMO IP no Load Balancer externo, OU se você
+    #     incluiu a sub-rede inteira dos nós no 'except' da Regra #4, MANTENHA esta Regra #5 trocando
+    #     o IP abaixo pelo <IP-VIP-INGRESS>/32 e pelos 3 <IP-INFRA-X>/32.
+    - to:
+        - ipBlock:
+            cidr: 192.168.122.251/32 # No SNO: libera Rotas (*.apps.ocp.luiz.lf) sem abrir a porta 6443
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443

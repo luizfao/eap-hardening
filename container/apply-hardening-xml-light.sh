@@ -2,7 +2,8 @@
 set -euo pipefail
 umask 0077
 
-# Versão limitada: scanner, bindings administrativos sem uso e referências Undertow. Exige JDK 8.
+# Versão limitada: scanner, bindings administrativos sem uso, referências Undertow
+# e, quando solicitado, descoberta DNS do JGroups para OpenShift. Exige JDK 8.
 dry_run=false
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
     echo "Uso: bash $0 [--dry-run] [caminho/standalone-full.xml]"
@@ -73,8 +74,8 @@ public class EapHardeningXmlLight {
         return factory.newDocumentBuilder().parse(new ByteArrayInputStream(bytes));
     }
 
-    private static NodeList nodes(Document doc, String path) throws Exception {
-        return (NodeList) XPATH.evaluate(path, doc, XPathConstants.NODESET);
+    private static NodeList nodes(Node context, String path) throws Exception {
+        return (NodeList) XPATH.evaluate(path, context, XPathConstants.NODESET);
     }
 
     private static Element one(Document doc, String path, String description) throws Exception {
@@ -99,6 +100,69 @@ public class EapHardeningXmlLight {
             node.getParentNode().removeChild(node);
             changed = true;
         }
+    }
+
+    private static void property(Document doc, Element protocol, String name, String value) throws Exception {
+        NodeList found = nodes(protocol, "./*[local-name()='property' and @name='" + name + "']");
+        Element property;
+        if (found.getLength() == 0) {
+            property = doc.createElementNS(protocol.getNamespaceURI(), "property");
+            property.setAttribute("name", name);
+            protocol.appendChild(property);
+            changed = true;
+        } else if (found.getLength() == 1) {
+            property = (Element) found.item(0);
+        } else {
+            throw new IOException("Propriedade JGroups duplicada: " + name);
+        }
+        if (!value.equals(property.getTextContent())) {
+            property.setTextContent(value);
+            changed = true;
+        }
+    }
+
+    private static void configureDnsPing(Document doc, String dnsQuery) throws Exception {
+        if (dnsQuery.isEmpty()) return;
+        if (dnsQuery.length() > 253
+                || !dnsQuery.matches("(?i)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")) {
+            throw new IOException("EAP_JGROUPS_DNS_QUERY não é um nome DNS válido.");
+        }
+
+        String jgroups = PROFILE
+                + "/*[local-name()='subsystem' and starts-with(namespace-uri(), 'urn:jboss:domain:jgroups:')]";
+        Element channel = one(doc, jgroups
+                + "/*[local-name()='channels']/*[local-name()='channel' and @name=../@default]",
+                "canal JGroups default");
+        String stackName = channel.getAttribute("stack");
+        Element stack = one(doc, jgroups
+                + "/*[local-name()='stacks']/*[local-name()='stack' and @name='" + stackName + "']",
+                "stack JGroups do canal default");
+
+        Element discovery = null;
+        NodeList protocols = nodes(doc, jgroups
+                + "/*[local-name()='stacks']/*[local-name()='stack' and @name='" + stackName + "']"
+                + "/*[local-name()='protocol']");
+        for (int index = 0; index < protocols.getLength(); index++) {
+            Element candidate = (Element) protocols.item(index);
+            String type = candidate.getAttribute("type");
+            String upper = type.toUpperCase(Locale.ROOT);
+            if (upper.contains("PING") || "TCPGOSSIP".equals(upper)) {
+                if (!"dns.DNS_PING".equals(type)) {
+                    throw new IOException("A stack JGroups já possui outro protocolo de descoberta: " + type);
+                }
+                discovery = candidate;
+            }
+        }
+        if (discovery == null) {
+            discovery = doc.createElementNS(stack.getNamespaceURI(), "protocol");
+            discovery.setAttribute("type", "dns.DNS_PING");
+            Node transport = nodes(stack, "./*[local-name()='transport']").item(0);
+            if (transport == null) throw new IOException("A stack JGroups não possui transport.");
+            stack.insertBefore(discovery, transport.getNextSibling());
+            changed = true;
+        }
+        property(doc, discovery, "dns_query", dnsQuery);
+        property(doc, discovery, "async_discovery_use_separate_thread_per_request", "true");
     }
 
     // Uma interface administrativa mantida pode depender desses bindings.
@@ -164,6 +228,7 @@ public class EapHardeningXmlLight {
             throw new IOException("Use um XML standalone do EAP; domain.xml e host.xml não são aceitos.");
         }
         one(doc, PROFILE, "profile standalone");
+        configureDnsPing(doc, args[2]);
         Element scanner = one(doc, PROFILE
                 + "/*[local-name()='subsystem' and starts-with(namespace-uri(), 'urn:jboss:domain:deployment-scanner:')]"
                 + "/*[local-name()='deployment-scanner' and (@name='default' or not(@name))]", "scanner default");
@@ -183,7 +248,7 @@ public class EapHardeningXmlLight {
             return;
         }
         if (dryRun) {
-            System.out.println("Há alterações a aplicar: scanner, bindings administrativos sem uso e/ou referências Undertow.");
+            System.out.println("Há alterações a aplicar no XML final.");
             System.out.println("Simulação concluída; o XML original e os backups não foram alterados.");
             return;
         }
@@ -231,4 +296,4 @@ public class EapHardeningXmlLight {
 JAVA
 
 "$javac_bin" -encoding UTF-8 -d "$work" "$work/EapHardeningXmlLight.java"
-"$java_bin" -cp "$work" EapHardeningXmlLight "$xml" "$dry_run"
+"$java_bin" -cp "$work" EapHardeningXmlLight "$xml" "$dry_run" "${EAP_JGROUPS_DNS_QUERY:-}"

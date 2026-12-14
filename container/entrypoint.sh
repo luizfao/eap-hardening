@@ -9,6 +9,14 @@ umask 0007
 base_dir=${JBOSS_BASE_DIR:-$JBOSS_HOME/standalone}
 source_dir=${JBOSS_CONFIG_DIR:-$base_dir/configuration}
 server_config=${EAP_SERVER_CONFIG:-standalone-full.xml}
+# O standalone-openshift.xml usa esta propriedade no subsistema de transacoes.
+# O launcher S2I oficial a define; como esta imagem possui entrypoint proprio,
+# usamos o nome do pod/container quando a esteira nao fornecer um valor estavel.
+node_name=${JBOSS_NODE_NAME:-${HOSTNAME:-}}
+[[ -n $node_name ]] || {
+    echo 'Defina JBOSS_NODE_NAME (ou HOSTNAME) para identificar o no do EAP.' >&2
+    exit 1
+}
 selected_by_argument=false
 server_args=()
 while (( $# > 0 )); do
@@ -21,6 +29,12 @@ while (( $# > 0 )); do
         --read-only-server-config*|-Djboss.server.config.dir=*|-Djboss.server.config.file=*|-Djboss.server.base.dir=*)
             echo 'Use EAP_CONFIG_SOURCE, JBOSS_CONFIG_DIR ou JBOSS_BASE_DIR para selecionar a configuração.' >&2
             exit 1 ;;
+        # Marcador neutro usado pelo CMD da imagem. Argumentos posteriores, se houver,
+        # continuam sendo repassados ao standalone.sh.
+        --)
+            shift
+            server_args+=("$@")
+            break ;;
         *) server_args+=("$1"); shift ;;
     esac
 done
@@ -68,4 +82,5 @@ export LAUNCH_JBOSS_IN_BACKGROUND=true
 echo "XML efetivo do EAP: $runtime_dir/standalone-hardened.xml"
 exec "$JBOSS_HOME/bin/standalone.sh" \
     "-Djboss.server.config.dir=$runtime_dir" \
+    "-Djboss.node.name=$node_name" \
     --server-config=standalone-hardened.xml -b=0.0.0.0 "${server_args[@]}"

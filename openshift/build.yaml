@@ -1,0 +1,43 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: eaphard
+spec:
+  lookupPolicy:
+    local: true
+---
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: eaphard
+spec:
+  failedBuildsHistoryLimit: 2
+  successfulBuildsHistoryLimit: 2
+  runPolicy: SerialLatestOnly
+  source:
+    type: Binary
+    binary: {}
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+      forcePull: true
+      buildArgs:
+        - name: APP_BUILD_IMAGE
+          value: registry.access.redhat.com/ubi8/openjdk-8:latest
+        - name: EAP_IMAGE
+          value: registry.redhat.io/jboss-eap-7/eap74-els-openjdk8-openshift-rhel8:latest
+        - name: EAP_VERSION
+          value: 7.4.26
+  output:
+    to:
+      kind: ImageStreamTag
+      name: eaphard:7.4.26
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+

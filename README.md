@@ -13,7 +13,7 @@ Construir a imagem e entregar os WAR/EAR
     -> Copiar ou montar o standalone.xml final
     -> Executar /usr/local/bin/entrypoint.sh
     -> Copiar a configuração para uma área gravável
-    -> Aplicar apply-hardening-xml-light.sh nessa cópia
+    -> Aplicar hardening light e, quando configurado, DNS_PING nessa cópia
     -> Iniciar o EAP apontando para o XML endurecido
 ```
 
@@ -96,6 +96,9 @@ validação, cópia ou edição impede que o entrypoint inicie o EAP.
   `default-host`, servidor `default-server`, do Undertow. Uma raiz ligada a um
   handler próprio da aplicação é preservada.
 - Remove as referências `server-header` e `x-powered-by-header`, quando presentes.
+- Quando `EAP_JGROUPS_DNS_QUERY` está definido, configura `dns.DNS_PING` na stack
+  do canal JGroups default. Falha sem iniciar o EAP se já houver outro protocolo
+  de descoberta, evitando duas estratégias concorrentes na mesma stack.
 
 **Preserva** interfaces e usuários administrativos, console, JMX, health/metrics,
 interface de rede management, datasources, EJB/JMS e autenticação da aplicação.
@@ -128,7 +131,7 @@ Não são usados ZIPs ou instaladores locais.
 ```powershell
 docker login registry.redhat.io
 Copy-Item .env.example .env
-# Confira a base e a versão; coloque os WAR/EAR em deployments/.
+# Confira a base e a versão; a aplicação de exemplo já está em applications/.
 docker compose config --quiet
 docker compose build --pull
 docker compose up -d --wait --wait-timeout 300
@@ -139,12 +142,17 @@ docker compose logs -f eap
 caminho por override do Compose se estiver fora da imagem. No OpenShift, configure
 as variáveis e mounts do Deployment. O Compose serve somente à execução local.
 A imagem base é destinada ao OpenShift, mas o entrypoint próprio não executa o
-processo S2I nem interpreta automaticamente as variáveis específicas daquele fluxo.
+processo S2I. O manifesto deste projeto fornece explicitamente identidade do nó,
+descoberta JGroups por DNS e os demais valores necessários ao runtime.
 
 ## Aplicações e persistência
 
-O build não compila a aplicação. Inclua WAR/EAR em `deployments/`, configure drivers,
-módulos, datasources e dependências na esteira. O Dockerfile cria `.dodeploy` para
+O build compila `applications/eap7-getting-started` em um estágio Maven/Java 8
+separado. O perfil `openshift` gera `ROOT.war`, e somente esse WAR é copiado para a
+imagem final. A origem e as instruções específicas estão no README da aplicação.
+
+Outros WAR/EAR podem ser incluídos em `deployments/`; configure drivers, módulos,
+datasources e dependências na esteira. O Dockerfile cria `.dodeploy` para
 WAR/EAR/JAR/RAR incluídos naquele build, respeitando `.skipdeploy`. Se sua esteira
 adicionar aplicações depois, forneça os respectivos marcadores `.dodeploy` também.
 Não são criados marcadores automaticamente na inicialização; copiar novos arquivos
@@ -167,17 +175,20 @@ As permissões de volumes montados precisam corresponder às políticas do clust
 Mudanças feitas pelo EAP na cópia temporária da configuração não são propagadas
 para o ConfigMap/XML original e não devem ser usadas como configuração persistente.
 
-O projeto não configura clustering/HA nem TLS próprio. Para acesso remoto, defina
-TLS no EAP ou no proxy/Route e proteja o trecho HTTP em rede privada confiável.
+O manifesto OpenShift cria o Service headless `eaphard-ping` e usa `DNS_PING` para
+descoberta JGroups. Isso permite que o canal inicialize sem acesso à API Kubernetes;
+não substitui o planejamento de estado persistente, identidade transacional e HA.
+O projeto não configura TLS próprio. Para acesso remoto, defina TLS no EAP ou no
+proxy/Route e proteja o trecho HTTP em rede privada confiável.
 
 ## Healthcheck
 
-A sonda verifica HTTP em 127.0.0.1:8080/ e falha se encontrar um marcador `.failed`
-na pasta de deployments. Aceita 2xx, 3xx e 4xx; 5xx e falha de conexão deixam o
-contêiner sem saúde. 404 é esperado sem aplicação ROOT; 401/403 podem significar
-autenticação. Ajuste `EAP_HEALTHCHECK_PATH` e `EAP_HEALTHCHECK_PORT` conforme a
-aplicação. Essas variáveis não mudam o listener nem a publicação das portas.
-O check não garante que todos os deployments terminaram e não valida regras de negócio.
+A sonda verifica `http://127.0.0.1:8080/index.html` e falha se encontrar um marcador
+`.failed` na pasta de deployments. Aceita apenas 2xx ou 3xx; 4xx, 5xx e falha de
+conexão deixam o contêiner sem saúde. Ajuste `EAP_HEALTHCHECK_PATH` e
+`EAP_HEALTHCHECK_PORT` conforme a aplicação. Essas variáveis não mudam o listener
+nem a publicação das portas. O check valida a disponibilidade de um recurso HTTP,
+mas não substitui uma verificação das regras de negócio.
 
 ## Ferramentas manuais
 
