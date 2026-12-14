@@ -1,0 +1,116 @@
+# NetworkPolicy do cluster SNO (ocp.luiz.lf). NÃO aplique em outro cluster: os IPs mudam.
+# As regras devem ser mantidas iguais às de mno/network-policy.yaml; só diferem os ipBlock
+# das regras de saída 4 e 5.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eaphard-ingress-egress
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+
+  # =========================================================================
+  # REGRAS DE ENTRADA (INGRESS) - Iguais para SNO e MNO
+  # =========================================================================
+  ingress:
+    # 1. Pods do próprio namespace (todas as portas)
+    - from:
+        - podSelector: {}
+
+    # 2. Router do OpenShift (Rotas externas *.apps; somente porta da app)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - protocol: TCP
+          port: 8080
+
+    # 3. Componentes utilizando HostNetwork (inclui o Router publicado como HostNetwork; somente porta da app)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/host-network: ""
+      ports:
+        - protocol: TCP
+          port: 8080
+
+    # 4. Monitoramento da plataforma (todas as portas)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-monitoring
+
+    # 5. Monitoramento de aplicações do usuário (todas as portas)
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-user-workload-monitoring
+
+  # =========================================================================
+  # REGRAS DE SAÍDA (EGRESS)
+  # =========================================================================
+  egress:
+    # 1. Consulta DNS interna para o CoreDNS do OpenShift/OKD (porta 5353 pós-DNAT)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+          podSelector:
+            matchLabels:
+              dns.operator.openshift.io/daemonset-dns: default
+      ports:
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+
+    # 2. Comunicação livre entre pods do próprio namespace
+    - to:
+        - podSelector: {}
+
+    # 3. Saída para namespaces específicos permitidos dentro do cluster
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - openshift-gitops
+                  - openshift-console
+      ports:
+        - protocol: TCP
+          port: 8080
+        - protocol: TCP
+          port: 8443
+
+    # 4. Saída para redes externas (Bancos, APIs, Internet), BLOQUEANDO SDN e Control Plane
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              # --- Redes internas do OpenShift (oc get network.config/cluster) ---
+              - 10.128.0.0/14        # clusterNetwork (rede de pods)
+              - 172.30.0.0/16        # serviceNetwork (sozinha não bloqueia a API)
+
+              # --- Nó e API ---
+              # O OVN-Kubernetes avalia o egress depois do DNAT: o Service da API (172.30.0.1:443) é
+              # avaliado como <IP-do-master>:6443. Quem bloqueia a API são os IPs dos masters.
+              - 192.168.122.251/32   # IP único do SNO (API 6443, SSH 22, kubelet 10250, etc.)
+
+    # 5. Libera APENAS HTTP/HTTPS (80/443) para o Router (Rotas *.apps)
+    # Obrigatória: o Router divide com a API o IP bloqueado na regra 4.
+    - to:
+        - ipBlock:
+            cidr: 192.168.122.251/32 # nó do SNO, sem abrir a porta 6443
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443

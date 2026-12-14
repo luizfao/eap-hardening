@@ -2,11 +2,19 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: eaphard
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: eaphard
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
   annotations:
     image.openshift.io/triggers: >-
       [{"from":{"kind":"ImageStreamTag","name":"eaphard:7.4.26","namespace":"eap-hardening"},"fieldPath":"spec.template.spec.containers[?(@.name==\"eaphard\")].image","paused":false}]
@@ -101,6 +109,10 @@ apiVersion: v1
 kind: Service
 metadata:
   name: eaphard-ping
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
@@ -116,6 +128,10 @@ apiVersion: v1
 kind: Service
 metadata:
   name: eaphard
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
 spec:
   selector:
     app.kubernetes.io/name: eap-hardening
@@ -129,6 +145,10 @@ apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
   name: eaphard
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
 spec:
   to:
     kind: Service

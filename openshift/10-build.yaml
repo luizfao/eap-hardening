@@ -2,6 +2,10 @@ apiVersion: image.openshift.io/v1
 kind: ImageStream
 metadata:
   name: eaphard
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
 spec:
   lookupPolicy:
     local: true
@@ -10,6 +14,10 @@ apiVersion: build.openshift.io/v1
 kind: BuildConfig
 metadata:
   name: eaphard
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
 spec:
   failedBuildsHistoryLimit: 2
   successfulBuildsHistoryLimit: 2

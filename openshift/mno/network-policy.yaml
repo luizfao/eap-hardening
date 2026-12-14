@@ -1,7 +1,14 @@
+# NetworkPolicy do cluster MNO (cluster-29cgn.dyn.redhatworkshops.io). NÃO aplique em outro cluster: os IPs mudam.
+# As regras devem ser mantidas iguais às de sno/network-policy.yaml; só diferem os ipBlock
+# das regras de saída 4 e 5.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: eaphard-ingress-egress
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
 spec:
   podSelector: {}
   policyTypes:
@@ -9,7 +16,7 @@ spec:
     - Egress
 
   # =========================================================================
-  # REGRAS DE ENTRADA (INGRESS) - Iguais para SNO e Produção (Multi-Node)
+  # REGRAS DE ENTRADA (INGRESS) - Iguais para SNO e MNO
   # =========================================================================
   ingress:
     # 1. Pods do próprio namespace (todas as portas)
@@ -88,39 +95,26 @@ spec:
         - ipBlock:
             cidr: 0.0.0.0/0
             except:
-              # --- Redes internas do OpenShift (confirme no prod com oc get network.config/cluster) ---
-              - 10.128.0.0/14        # clusterNetwork (Rede de Pods)
-              - 172.30.0.0/16        # serviceNetwork (não basta para bloquear a API: ver IPs dos masters abaixo)
+              # --- Redes internas do OpenShift (oc get network.config/cluster) ---
+              - 10.232.0.0/14        # clusterNetwork (rede de pods)
+              - 172.231.0.0/16       # serviceNetwork (sozinha não bloqueia a API)
 
-              # O OVN-Kubernetes avalia o egress depois do DNAT: 172.30.0.1:443 é avaliado como
-              # <IP-do-master>:6443. Quem bloqueia a API são os IPs dos masters e o VIP da API.
-
-              # --- [CENÁRIO ATUAL: SNO] ---
-              - 192.168.122.251/32   # IP único do SNO (Bloqueia API 6443, SSH 22, Kubelet 10250, etc.)
-
-              # --- [CENÁRIO PRODUÇÃO: 3 Masters, 3 Infras, N Workers] ---
-              # Em produção, remova o IP do SNO acima e descomente/preencha abaixo:
-              # - <IP-VIP-API>/32      # VIP da API (api.<cluster>.<dominio> e api-int)
-              # - <IP-MASTER-0>/32     # Control Plane 0
-              # - <IP-MASTER-1>/32     # Control Plane 1
-              # - <IP-MASTER-2>/32     # Control Plane 2
-              #
-              # (Opcional - Hardening extra em Produção): Se quiser impedir que pods acessem portas de
-              # sistema (SSH/Kubelet/NodePort) dos Infras e Workers, adicione também os IPs/sub-rede
-              # dos Infras e Workers aqui no 'except' e libere apenas 80/443 para os Infras na Regra #5.
+              # --- Nós e API ---
+              # O OVN-Kubernetes avalia o egress depois do DNAT: o Service da API (172.231.0.1:443) é
+              # avaliado como <IP-do-master>:6443. Quem bloqueia a API são os IPs dos masters.
+              # machineNetwork inteira: masters (.10 a .12), workers (.30 e .31), VIP da API (.100)
+              # e VIP das rotas (.101). Novos nós nessa rede já nascem bloqueados.
+              - 10.10.10.0/24
+              - 150.238.17.106/32    # IP público, o mesmo para a API e para as rotas
 
     # 5. Libera APENAS HTTP/HTTPS (80/443) para o Router (Rotas *.apps)
-    # -------------------------------------------------------------------------
-    # [NO SNO]: OBRIGATÓRIO, pois o Router divide o IP 192.168.122.251 com a API.
-    # [EM PRODUÇÃO]:
-    #   - Se o VIP das Rotas (*.apps) e os 3 nós Infra NÃO estiverem listados no 'except' da Regra #4,
-    #     eles já estão liberados por lá e você PODE REMOVER esta Regra #5 inteira.
-    #   - Se o VIP da API e o VIP das Rotas forem o MESMO IP no Load Balancer externo, OU se você
-    #     incluiu a sub-rede inteira dos nós no 'except' da Regra #4, MANTENHA esta Regra #5 trocando
-    #     o IP abaixo pelo <IP-VIP-INGRESS>/32 e pelos 3 <IP-INFRA-X>/32.
+    # Obrigatória: os dois IPs abaixo estão bloqueados na regra 4. Dentro do cluster, *.apps
+    # resolve para o VIP; o IP público atende quem resolver o nome por um DNS externo.
     - to:
         - ipBlock:
-            cidr: 192.168.122.251/32 # No SNO: libera Rotas (*.apps.ocp.luiz.lf) sem abrir a porta 6443
+            cidr: 10.10.10.101/32 # VIP das rotas
+        - ipBlock:
+            cidr: 150.238.17.106/32 # IP público, sem abrir a porta 6443
       ports:
         - protocol: TCP
           port: 80

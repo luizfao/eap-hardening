@@ -6,6 +6,10 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: eaphard-build-egress
+  namespace: eap-hardening
+  labels:
+    app.kubernetes.io/name: eap-hardening
+    app.kubernetes.io/part-of: eap-hardening
 spec:
   podSelector:
     matchExpressions:
