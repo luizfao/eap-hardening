@@ -6,7 +6,8 @@
 set -uo pipefail
 
 NS=eap-hardening
-NETPOL=eaphard-ingress-egress
+#NETPOL=eaphard-ingress-egress
+NETPOL=isolate-namespace-egress
 APP_LABEL=app.kubernetes.io/name=eap-hardening
 CTL=eap-hardening-np-test
 EXTERNAL=${EXTERNAL:-registry.redhat.io:443}
