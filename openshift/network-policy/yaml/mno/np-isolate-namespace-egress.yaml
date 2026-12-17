@@ -1,61 +1,18 @@
-# NetworkPolicy do cluster MNO (cluster-29cgn.dyn.redhatworkshops.io). NÃO aplique em outro cluster: os IPs mudam.
-# As regras devem ser mantidas iguais às de sno/network-policy.yaml; só diferem os ipBlock
-# das regras de saída 4 e 5.
+# Policy de saída do cluster MNO (cluster-29cgn.dyn.redhatworkshops.io, OVN-Kubernetes).
+# NÃO aplique em outro cluster: os IPs das regras 4 e 5 mudam. Mantenha as regras iguais às de
+# ../sno/np-isolate-namespace-egress.yaml; só diferem os ipBlock das regras 4 e 5.
+#
+# Estrutura igual à de caixa/novo/yaml/np-isolate-namespace-egress.yaml, exceto a regra 3.
+# Complementa a isolate-namespace (Ingress): as duas policies são aditivas e devem coexistir.
+# Sem metadata.namespace: o namespace vem do "-n" do aplica_yaml.sh.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: eaphard-ingress-egress
-  namespace: eap-hardening
-  labels:
-    app.kubernetes.io/name: eap-hardening
-    app.kubernetes.io/part-of: eap-hardening
+  name: isolate-namespace-egress
 spec:
   podSelector: {}
   policyTypes:
-    - Ingress
     - Egress
-
-  # =========================================================================
-  # REGRAS DE ENTRADA (INGRESS) - Iguais para SNO e MNO
-  # =========================================================================
-  ingress:
-    # 1. Pods do próprio namespace (todas as portas)
-    - from:
-        - podSelector: {}
-
-    # 2. Router do OpenShift (Rotas externas *.apps; somente porta da app)
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              policy-group.network.openshift.io/ingress: ""
-      ports:
-        - protocol: TCP
-          port: 8080
-
-    # 3. Componentes utilizando HostNetwork (inclui o Router publicado como HostNetwork; somente porta da app)
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              policy-group.network.openshift.io/host-network: ""
-      ports:
-        - protocol: TCP
-          port: 8080
-
-    # 4. Monitoramento da plataforma (todas as portas)
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: openshift-monitoring
-
-    # 5. Monitoramento de aplicações do usuário (todas as portas)
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: openshift-user-workload-monitoring
-
-  # =========================================================================
-  # REGRAS DE SAÍDA (EGRESS)
-  # =========================================================================
   egress:
     # 1. Consulta DNS interna para o CoreDNS do OpenShift/OKD (porta 5353 pós-DNAT)
     - to:
@@ -76,6 +33,8 @@ spec:
         - podSelector: {}
 
     # 3. Saída para namespaces específicos permitidos dentro do cluster
+    # Somente para testes no laboratório. Nos clusters das aplicações, troque pelas regras de
+    # Redis e Data Grid (modelo em caixa/novo e no README, "Redis e Data Grid em outro namespace").
     - to:
         - namespaceSelector:
             matchExpressions:
@@ -104,7 +63,7 @@ spec:
               # avaliado como <IP-do-master>:6443. Quem bloqueia a API são os IPs dos masters.
               # machineNetwork inteira: masters (.10 a .12), workers (.30 e .31), VIP da API (.100)
               # e VIP das rotas (.101). Novos nós nessa rede já nascem bloqueados.
-              - 10.10.10.0/24
+              - 10.10.10.0/24        # machineNetwork
               - 150.238.17.106/32    # IP público, o mesmo para a API e para as rotas
 
     # 5. Libera APENAS HTTP/HTTPS (80/443) para o Router (Rotas *.apps)
