@@ -1,10 +1,8 @@
-# Policy de saída do cluster MNO (cluster-29cgn.dyn.redhatworkshops.io, OVN-Kubernetes).
-# NÃO aplique em outro cluster: os IPs das regras 4 e 5 mudam. Mantenha as regras iguais às de
-# ../sno/np-isolate-namespace-egress.yaml; só diferem os ipBlock das regras 4 e 5.
-#
-# Estrutura igual à de caixa/novo/yaml/np-isolate-namespace-egress.yaml, exceto a regra 3.
 # Complementa a isolate-namespace (Ingress): as duas policies são aditivas e devem coexistir.
 # Sem metadata.namespace: o namespace vem do "-n" do aplica_yaml.sh.
+#
+# ATENÇÃO: os IPs das regras 4 e 5 são do cluster MNO de laboratório (cluster-29cgn).
+# Troque as linhas marcadas com "TROCAR" pelos valores do cluster de destino antes de aplicar.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -33,21 +31,28 @@ spec:
         - podSelector: {}
 
     # 3. Saída para namespaces específicos permitidos dentro do cluster
-    # Somente para testes no laboratório. Nos clusters das aplicações, troque pelas regras de
-    # Redis e Data Grid (modelo em caixa/novo e no README, "Redis e Data Grid em outro namespace").
+    # Redis
     - to:
         - namespaceSelector:
-            matchExpressions:
-              - key: kubernetes.io/metadata.name
-                operator: In
-                values:
-                  - openshift-gitops
-                  - openshift-console
+            matchLabels:
+              kubernetes.io/metadata.name: redis
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: redis
       ports:
         - protocol: TCP
-          port: 8080
+          port: 6379
+    # Data Grid
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: datagrid
+          podSelector:
+            matchLabels:
+              app: infinispan-pod
+      ports:
         - protocol: TCP
-          port: 8443
+          port: 11222
 
     # 4. Saída para redes externas (Bancos, APIs, Internet), BLOQUEANDO SDN e Control Plane
     - to:
@@ -55,25 +60,25 @@ spec:
             cidr: 0.0.0.0/0
             except:
               # --- Redes internas do OpenShift (oc get network.config/cluster) ---
-              - 10.232.0.0/14        # clusterNetwork (rede de pods)
-              - 172.231.0.0/16       # serviceNetwork (sozinha não bloqueia a API)
+              - 10.232.0.0/14        # clusterNetwork (rede de pods) - TROCAR
+              - 172.231.0.0/16       # serviceNetwork (sozinha não bloqueia a API) - TROCAR
 
               # --- Nós e API ---
               # O OVN-Kubernetes avalia o egress depois do DNAT: o Service da API (172.231.0.1:443) é
               # avaliado como <IP-do-master>:6443. Quem bloqueia a API são os IPs dos masters.
               # machineNetwork inteira: masters (.10 a .12), workers (.30 e .31), VIP da API (.100)
               # e VIP das rotas (.101). Novos nós nessa rede já nascem bloqueados.
-              - 10.10.10.0/24        # machineNetwork
-              - 150.238.17.106/32    # IP público, o mesmo para a API e para as rotas
+              - 10.10.10.0/24        # machineNetwork - TROCAR
+              - 150.238.17.106/32    # IP público, o mesmo para a API e para as rotas - TROCAR
 
     # 5. Libera APENAS HTTP/HTTPS (80/443) para o Router (Rotas *.apps)
     # Obrigatória: os dois IPs abaixo estão bloqueados na regra 4. Dentro do cluster, *.apps
     # resolve para o VIP; o IP público atende quem resolver o nome por um DNS externo.
     - to:
         - ipBlock:
-            cidr: 10.10.10.101/32 # VIP das rotas
+            cidr: 10.10.10.101/32 # VIP das rotas - TROCAR
         - ipBlock:
-            cidr: 150.238.17.106/32 # IP público, sem abrir a porta 6443
+            cidr: 150.238.17.106/32 # IP público, sem abrir a porta 6443 - TROCAR
       ports:
         - protocol: TCP
           port: 80
