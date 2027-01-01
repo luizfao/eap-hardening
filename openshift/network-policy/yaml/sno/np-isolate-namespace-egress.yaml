@@ -1,6 +1,11 @@
-# Policy de saída do cluster SNO (ocp.luiz.lf, OVN-Kubernetes).
-# NÃO aplique em outro cluster: os IPs das regras 4 e 5 mudam. Mantenha as regras iguais às de
-# ../mno/np-isolate-namespace-egress.yaml; só diferem os ipBlock das regras 4 e 5.
+# Policy de saída para um cluster SNO (OVN-Kubernetes).
+#
+# ATENÇÃO: este arquivo é um modelo. Substitua as regras 4 e 5 pela saída do descobre_ips.sh, ou
+# preencha cada <...> das linhas marcadas com "TROCAR", antes de aplicar.
+# Sem preencher, a API do cluster recusa o arquivo (CIDR inválido). É proposital: com IPs de
+# exemplo ele seria aceito, mas deixaria a API e o nó acessíveis aos pods.
+# Mantenha as regras iguais às de ../mno/np-isolate-namespace-egress.yaml; só diferem os ipBlock
+# das regras 4 e 5.
 #
 # Estrutura igual à de caixa/novo/yaml/np-isolate-namespace-egress.yaml, exceto a regra 3.
 # Complementa a isolate-namespace (Ingress): as duas policies são aditivas e devem coexistir.
@@ -55,19 +60,19 @@ spec:
             cidr: 0.0.0.0/0
             except:
               # --- Redes internas do OpenShift (oc get network.config/cluster) ---
-              - 10.128.0.0/14        # clusterNetwork (rede de pods)
-              - 172.30.0.0/16        # serviceNetwork (sozinha não bloqueia a API)
+              - <rede-de-pods>       # clusterNetwork, ex.: 10.128.0.0/14 - TROCAR
+              - <rede-de-services>   # serviceNetwork (sozinha não bloqueia a API), ex.: 172.30.0.0/16 - TROCAR
 
               # --- Nó e API ---
-              # O OVN-Kubernetes avalia o egress depois do DNAT: o Service da API (172.30.0.1:443) é
+              # O OVN-Kubernetes avalia o egress depois do DNAT: o Service da API (kubernetes:443) é
               # avaliado como <IP-do-master>:6443. Quem bloqueia a API são os IPs dos masters.
-              - 192.168.122.251/32   # IP único do SNO (API 6443, SSH 22, kubelet 10250, etc.)
+              - <ip-do-no>/32        # IP único do SNO (API 6443, SSH 22, kubelet 10250, etc.), ex.: 192.0.2.10/32 - TROCAR
 
     # 5. Libera APENAS HTTP/HTTPS (80/443) para o Router (Rotas *.apps)
     # Obrigatória: o Router divide com a API o IP bloqueado na regra 4.
     - to:
         - ipBlock:
-            cidr: 192.168.122.251/32 # nó do SNO, sem abrir a porta 6443
+            cidr: <ip-do-no>/32 # nó do SNO, sem abrir a porta 6443, ex.: 192.0.2.10/32 - TROCAR
       ports:
         - protocol: TCP
           port: 80

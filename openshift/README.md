@@ -13,7 +13,9 @@ aplicar, leia [Impactos da NetworkPolicy](#impactos-da-networkpolicy).
 
 ## Organização
 
-Os manifestos são completos e podem ser aplicados diretamente, sem Kustomize.
+Os manifestos são aplicados diretamente, sem Kustomize. Só as policies de saída
+`isolate-namespace-egress` precisam ser preenchidas antes, com os IPs do seu cluster: veja
+[Preencher os IPs do cluster](#preencher-os-ips-do-cluster).
 
 | Caminho | Conteúdo | Onde aplicar |
 |---|---|---|
@@ -22,8 +24,8 @@ Os manifestos são completos e podem ser aplicados diretamente, sem Kustomize.
 | `20-application.yaml` | `ServiceAccount`, `Deployment`, `Services` e `Route` | SNO e MNO |
 | `30-network-policy-build.yaml` | Policy de saída dos pods de build | SNO e MNO |
 | `network-policy/yaml/np-isolate-namespace.yaml` | Policy de entrada `isolate-namespace` | SNO e MNO |
-| `network-policy/yaml/sno/np-isolate-namespace-egress.yaml` | Policy de saída `isolate-namespace-egress`, com os IPs do SNO | Somente SNO |
-| `network-policy/yaml/mno/np-isolate-namespace-egress.yaml` | Policy de saída `isolate-namespace-egress`, com os IPs do MNO | Somente MNO |
+| `network-policy/yaml/sno/np-isolate-namespace-egress.yaml` | Policy de saída `isolate-namespace-egress`, modelo para SNO | Somente SNO |
+| `network-policy/yaml/mno/np-isolate-namespace-egress.yaml` | Policy de saída `isolate-namespace-egress`, modelo para MNO | Somente MNO |
 | `network-policy/lote.txt` | Namespaces em que as policies são ligadas e desligadas | — |
 | `network-policy/aplica_yaml.sh` | Liga (`ativa`) e desliga (`desativa`) uma policy em um lote | — |
 | `network-policy/descobre_ips.sh` | Gera as regras de saída 4 e 5 do cluster conectado | — |
@@ -38,20 +40,24 @@ A estratégia de policies, os scripts e o modelo de lote são os mesmos de `caix
 `aplica_yaml.sh`, `descobre_ips.sh`, `descobre_egress.sh` e `np-isolate-namespace.yaml` são
 cópias idênticas; ao alterar um lado, copie para o outro. As diferenças são intencionais:
 
-- a policy de saída tem uma variante por cluster (`yaml/sno/`, `yaml/mno/`), sem marcas `TROCAR`;
+- a policy de saída tem um modelo por tipo de cluster (`yaml/sno/`, `yaml/mno/`), com marcas
+  `TROCAR` nos IPs a preencher;
 - a regra de saída 3 libera `openshift-gitops` e `openshift-console` (8080/8443), só para
   testes, em vez do modelo de Redis e Data Grid;
 - o `testa_network_policy.sh` aceita essa regra 3 (os ajustes estão no cabeçalho do script).
 
+Os nomes e IPs deste guia são exemplos, com domínios e faixas reservados para documentação
+(`example.com` e RFC 5737) e as redes de pods e de Services padrão do OpenShift:
+
 | | SNO | MNO |
 |---|---|---|
-| API | `api.ocp.luiz.lf` | `api.cluster-29cgn.dyn.redhatworkshops.io` |
+| API | `api.sno.example.com` | `api.mno.example.com` |
 | Nós | 1 | 3 masters e 2 workers (os masters também recebem aplicações) |
-| Rede de pods | `10.128.0.0/14` | `10.232.0.0/14` |
-| Rede de Services | `172.30.0.0/16` | `172.231.0.0/16` |
-| Rede dos nós | `192.168.122.251` | `10.10.10.0/24` |
-| VIP da API / das rotas | Não há; usa o IP do nó | `10.10.10.100` / `10.10.10.101` |
-| IP público | Não há | `150.238.17.106`, para a API e as rotas |
+| Rede de pods | `10.128.0.0/14` | `10.128.0.0/14` |
+| Rede de Services | `172.30.0.0/16` | `172.30.0.0/16` |
+| Rede dos nós | `192.0.2.10` | `198.51.100.0/24` |
+| VIP da API / das rotas | Não há; usa o IP do nó | `198.51.100.100` / `198.51.100.101` |
+| IP público | Não há | `203.0.113.10`, para a API e as rotas |
 
 ## 1. Login e conferência do contexto
 
@@ -307,8 +313,8 @@ namespace da aplicação não precisa liberar a entrada vinda do Redis ou do Dat
 - A saída para `openshift-gitops` e `openshift-console` existe somente para testes. Não a
   leve para os clusters das aplicações.
 - O tráfego vindo do próprio nó do pod não é filtrado.
-- No MNO, toda a rede `10.10.10.0/24` está bloqueada, exceto as rotas. Um banco ou outro
-  serviço nessa rede precisa de uma regra própria.
+- No MNO, toda a rede dos nós está bloqueada, exceto as rotas. Um banco ou outro serviço
+  nessa rede precisa de uma regra própria.
 - As policies e os scripts foram feitos e testados em OpenShift 4.20 com OVN-Kubernetes.
   Em OpenShift SDN (por exemplo, OKD 4.12), não foi validado que as regras 1 (DNS na 5353)
   e 4 funcionem igual, pois ambas assumem a avaliação depois do DNAT feita pelo OVN, e o
@@ -318,13 +324,15 @@ namespace da aplicação não precisa liberar a entrada vinda do Redis ou do Dat
 ### Ligar e desligar
 
 O `aplica_yaml.sh` aplica ou remove uma policy em todos os namespaces de um lote (um por
-linha; `lote.txt` contém só `eap-hardening`). Sem `--confirma`, só mostra os comandos. Ele
-lê os arquivos de `yaml/` relativos à pasta atual, por isso rode-o de `network-policy/`:
+linha; `lote.txt` contém só `eap-hardening`). Antes, [preencha os IPs do
+cluster](#preencher-os-ips-do-cluster) na policy de saída. Sem `--confirma`, o script só
+mostra os comandos. Ele lê os arquivos de `yaml/` relativos à pasta atual, por isso rode-o de
+`network-policy/`:
 
 ```bash
 cd openshift/network-policy
 oc whoami --show-server
-CLUSTER=mno   # ou sno
+CLUSTER=meu-cluster   # a pasta de yaml/ com a variante preenchida
 
 # Validação no servidor, sem persistir
 oc apply --dry-run=server -n eap-hardening -f yaml/np-isolate-namespace.yaml \
@@ -345,11 +353,12 @@ NETWORK_POLICY_NAME=isolate-namespace ./aplica_yaml.sh desativa lote.txt --confi
 
 A `eaphard-build-egress` faz parte do deploy e pode continuar aplicada: ela só libera.
 
-### Antes de aplicar em outro cluster
+### Preencher os IPs do cluster
 
-As regras de saída 4 e 5 contêm IPs de cada cluster. **Com os IPs de outro cluster, a
-aplicação pode funcionar normalmente, mas a API e os nós ficam acessíveis aos pods.** Refaça
-este levantamento também se um cluster de testes for recriado.
+As regras de saída 4 e 5 dependem dos IPs de cada cluster. Os arquivos de `yaml/sno/` e
+`yaml/mno/` são modelos: enquanto houver um `<...>` por preencher, a API do cluster os recusa
+por CIDR inválido. **Com os IPs de outro cluster, a aplicação pode funcionar normalmente, mas
+a API e os nós ficam acessíveis aos pods.** Refaça este levantamento também se um cluster de testes for recriado.
 
 **1. Confira o cluster, a versão e o tipo de rede** (veja a última limitação acima):
 
@@ -367,20 +376,21 @@ cole em `yaml/<cluster>/np-isolate-namespace-egress.yaml`:
 ```bash
 cd openshift/network-policy
 mkdir yaml/<cluster>
-cp yaml/mno/np-isolate-namespace-egress.yaml yaml/<cluster>/
+cp yaml/mno/np-isolate-namespace-egress.yaml yaml/<cluster>/   # ou yaml/sno/
 ./descobre_ips.sh            # bloqueia a rede dos nós inteira
 MODO=nos ./descobre_ips.sh   # bloqueia só os IPs dos nós, um a um
 ```
 
-Atualize também o cabeçalho do arquivo com o nome do cluster. O script preenche:
+Substitua também o cabeçalho do arquivo pelo nome do cluster, e não envie a variante
+preenchida a um repositório público. O script preenche (valores de exemplo):
 
 | Regra | O que informar | SNO | MNO |
 |---|---|---|---|
-| 4, `except` | Rede de pods | `10.128.0.0/14` | `10.232.0.0/14` |
-| 4, `except` | Rede de Services | `172.30.0.0/16` | `172.231.0.0/16` |
-| 4, `except` | Rede dos nós, ou o IP de cada nó | `192.168.122.251/32` | `10.10.10.0/24` |
-| 4, `except` | IPs da API que não estejam na rede dos nós | Nenhum | `150.238.17.106/32` |
-| 5, `cidr` | IPs das rotas bloqueados pela regra 4 | `192.168.122.251/32` | `10.10.10.101/32` e `150.238.17.106/32` |
+| 4, `except` | Rede de pods | `10.128.0.0/14` | `10.128.0.0/14` |
+| 4, `except` | Rede de Services | `172.30.0.0/16` | `172.30.0.0/16` |
+| 4, `except` | Rede dos nós, ou o IP de cada nó | `192.0.2.10/32` | `198.51.100.0/24` |
+| 4, `except` | IPs da API que não estejam na rede dos nós | Nenhum | `203.0.113.10/32` |
+| 5, `cidr` | IPs das rotas bloqueados pela regra 4 | `192.0.2.10/32` | `198.51.100.101/32` e `203.0.113.10/32` |
 
 - **Rede de Services:** bloqueá-la não protege a API, porque o OVN-Kubernetes avalia a saída
   depois de traduzir o `Service` para o IP do master. Os IPs dos nós e da API são
@@ -392,9 +402,11 @@ Atualize também o cabeçalho do arquivo com o nome do cluster. O script preench
   do router, e a regra 5 não o liberaria. O script avisa; se o teste da Route falhar, inclua
   uma regra de saída para o namespace `openshift-ingress`, nas portas 80 e 443.
 
-**3. Confira os IPs, ligue e teste.** Nenhum IP do cluster de origem deve restar no arquivo:
+**3. Confira os IPs, ligue e teste.** Nenhuma marca `TROCAR` deve restar no arquivo, e todos
+os IPs devem ser do cluster de destino:
 
 ```bash
+grep -n TROCAR yaml/<cluster>/np-isolate-namespace-egress.yaml   # não deve mostrar nada
 grep -nE '([0-9]{1,3}\.){3}[0-9]{1,3}' yaml/<cluster>/np-isolate-namespace-egress.yaml
 ```
 

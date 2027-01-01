@@ -1,8 +1,10 @@
 # Complementa a isolate-namespace (Ingress): as duas policies são aditivas e devem coexistir.
 # Sem metadata.namespace: o namespace vem do "-n" do aplica_yaml.sh.
 #
-# ATENÇÃO: os IPs das regras 4 e 5 são do cluster MNO de laboratório (cluster-29cgn).
-# Troque as linhas marcadas com "TROCAR" pelos valores do cluster de destino antes de aplicar.
+# ATENÇÃO: este arquivo é um modelo para clusters MNO. Substitua as regras 4 e 5 pela saída do
+# descobre_ips.sh, ou preencha cada <...> das linhas marcadas com "TROCAR", antes de aplicar.
+# Sem preencher, a API do cluster recusa o arquivo (CIDR inválido). É proposital: com IPs de
+# exemplo ele seria aceito, mas deixaria a API e os nós acessíveis aos pods.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -60,25 +62,25 @@ spec:
             cidr: 0.0.0.0/0
             except:
               # --- Redes internas do OpenShift (oc get network.config/cluster) ---
-              - 10.232.0.0/14        # clusterNetwork (rede de pods) - TROCAR
-              - 172.231.0.0/16       # serviceNetwork (sozinha não bloqueia a API) - TROCAR
+              - <rede-de-pods>       # clusterNetwork, ex.: 10.128.0.0/14 - TROCAR
+              - <rede-de-services>   # serviceNetwork (sozinha não bloqueia a API), ex.: 172.30.0.0/16 - TROCAR
 
               # --- Nós e API ---
-              # O OVN-Kubernetes avalia o egress depois do DNAT: o Service da API (172.231.0.1:443) é
+              # O OVN-Kubernetes avalia o egress depois do DNAT: o Service da API (kubernetes:443) é
               # avaliado como <IP-do-master>:6443. Quem bloqueia a API são os IPs dos masters.
-              # machineNetwork inteira: masters (.10 a .12), workers (.30 e .31), VIP da API (.100)
-              # e VIP das rotas (.101). Novos nós nessa rede já nascem bloqueados.
-              - 10.10.10.0/24        # machineNetwork - TROCAR
-              - 150.238.17.106/32    # IP público, o mesmo para a API e para as rotas - TROCAR
+              # machineNetwork inteira: masters, workers, VIP da API e VIP das rotas. Novos nós
+              # nessa rede já nascem bloqueados.
+              - <rede-dos-nos>       # machineNetwork, ex.: 198.51.100.0/24 - TROCAR
+              - <ip-publico>/32      # IP público, o mesmo para a API e para as rotas, ex.: 203.0.113.10/32 - TROCAR
 
     # 5. Libera APENAS HTTP/HTTPS (80/443) para o Router (Rotas *.apps)
     # Obrigatória: os dois IPs abaixo estão bloqueados na regra 4. Dentro do cluster, *.apps
     # resolve para o VIP; o IP público atende quem resolver o nome por um DNS externo.
     - to:
         - ipBlock:
-            cidr: 10.10.10.101/32 # VIP das rotas - TROCAR
+            cidr: <vip-das-rotas>/32 # VIP das rotas, ex.: 198.51.100.101/32 - TROCAR
         - ipBlock:
-            cidr: 150.238.17.106/32 # IP público, sem abrir a porta 6443 - TROCAR
+            cidr: <ip-publico>/32 # IP público, sem abrir a porta 6443, ex.: 203.0.113.10/32 - TROCAR
       ports:
         - protocol: TCP
           port: 80
